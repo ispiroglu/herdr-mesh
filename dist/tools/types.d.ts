@@ -45,7 +45,10 @@ export declare function boolFlag(argv: string[], onFlag: string, offFlag: string
  * `Ctrl-Shift-C` → `ctrl+shift+C`, `escape` → `esc`; unknown forms pass through.
  */
 export declare function normalizeKey(key: string): string;
-/** Pull the pane id out of a herdr response using the documented shapes. */
+/**
+ * Pull the pane id (herdr) or terminal address (hc) out of a response using the
+ * documented shapes. herdr nests `pane_id`; herdr-core's Terminal has `address`.
+ */
 export declare function extractPaneId(json: unknown): string | undefined;
 /**
  * Resolve an agent target to the pane hosting it.

@@ -110,8 +110,13 @@ protocol implementation — herdr's own version/protocol handling stays authorit
 ## Requirements
 
 - Node.js 18+
-- [herdr](https://herdr.dev) installed and a server running (`herdr status` shows `running`).
-  **Requires herdr ≥ 0.9.5.** Set `HERDR_BIN` if `herdr` is not on `PATH`.
+- Either [herdr](https://herdr.dev) ≥ 0.9.5 installed and a server running (`herdr status` shows
+  `running`; set `HERDR_BIN` if `herdr` is not on `PATH`), **or** herdr-core (`hc` 0.1.23,
+  installed and running — `hc server status` exits 0; set `HC_BIN` if `hc` is not on `PATH`).
+- Runtime selection: `HERDR_MESH_RUNTIME=herdr|hc`. Unset, herdr-mesh uses `herdr` when that
+  binary exists and auto-detects `hc` when `herdr` is absent and `hc server status` succeeds.
+  On `hc`, herdr's agent/pane vocabulary maps onto terminals (`agy` → `antigravity`,
+  `pane_id` → `address`, `--until` → `hc wait`); see `DESIGN.md` for the full mapping.
   herdr-mesh 0.2.0 targets the 0.9.5 CLI (`agent prompt`, `pane wait-output`, `agent start --kind`);
   it does not work against older herdr releases.
 

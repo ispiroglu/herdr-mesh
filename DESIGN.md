@@ -79,6 +79,49 @@ Three different revision counters are easy to conflate, and the one returned by
 `pane read` is hardcoded to zero. Treat resumable output cursors as unavailable
 for now rather than building on them.
 
+## herdr-core (`hc`) runtime adapter
+
+Verified against **herdr-core 0.1.23** (`hc 0.1.23`) on 2026-12-20, next to the
+original herdr 0.9.5 CLI path. `HERDR_MESH_RUNTIME=hc|herdr` selects the adapter;
+unset, the mesh keeps `herdr` when that binary exists and falls back to `hc` only
+when `herdr` is absent and `hc server status` exits 0. The herdr argv is built
+unchanged and translated centrally (`src/hc.ts#translateHerdrToHc`), so the 38
+existing tools and their exact-argv tests stay as they were.
+
+| herdr 0.9.5 argv | herdr-core 0.1.23 argv | mapped detail |
+|---|---|---|
+| `agent list` / `pane list` | `hc ls --json` | terminal list; `--workspace` refused (no workspaces) |
+| `agent get T` / `pane get T` | `hc get T --json` | `pane_id` → `address` |
+| `agent read T --source S --lines N` | `hc read T --lines N` | `--source` and `--format` ignored (hc has no read sources) |
+| `agent prompt T text [--wait --until X --timeout ms]` | `hc send T text [--wait] [--timeout s] --json` | `--until` dropped; hc waits for the turn the send started and reports the status word |
+| `agent wait T --until X --timeout ms` | `hc wait T [--timeout s] --json` | `--until` dropped; timeout ms → whole seconds |
+| `pane run P cmd` | `hc send P cmd --json` | paste + Enter |
+| `pane wait-output P --match X --timeout ms` | `hc wait P --output X [--timeout s] --json` | `--regex`, `--source`, `--lines`, `--raw` refused/ignored; `--output` is plain text |
+| `agent send-keys T …` / `pane send-keys P …` | `hc keys T … --json` | key names already normalized to `ctrl+c`/`esc` form |
+| `pane close P` | `hc kill P --json` | |
+| `agent start name --kind K …` | `hc run --bg --name N --cwd D --label k=v --json K …` | handled in `herdr_agent_start`; kind map `agy` → `antigravity`; `pane_id`/`split`/`workspace` refused |
+| `pane send-text` | **refused** | hc has no text-without-Enter primitive (`hc send` always submits) |
+| `tab *`, `workspace *`, `session *`, `integration *`, `agent rename/focus`, `pane split/rename` | **refused** | no herdr-core equivalent; error names the gap |
+
+A few more hc facts that shaped the code:
+
+- **`doc.get`/`doc.set` have no CLI subcommand.** `hc doc` is an unrecognized
+  subcommand; documents are reached through `hc connect --json` (one JSON-RPC
+  request per child, see `rpcHc`). The task queue (`mesh.queue`) is built on that,
+  with `doc.set` version compare-and-swap retried on `conflict` and idempotency
+  keys on enqueue.
+- **`hc send`/`wait` `--timeout` is seconds**, not milliseconds. Verified with
+  `hc send --help`; translation rounds ms up to whole seconds (≥1).
+- **`--force` is never emitted.** `hc send` refuses a blocked program unless
+  `--force`; mesh translation has no path that produces it, so a blocked agent
+  stays blocked and is routed to a human.
+
+Worktree tools (`herdr_worktree_create|list|remove`) shell out to local `git
+worktree` (hc has no git API). They never pass `--force`, never delete branches,
+refuse the main worktree, refuse dirty trees unless `clean=true`, and with
+`clean=true` still let unforced git refuse a dirty tree; the error carries the
+`git status --porcelain` evidence.
+
 ## Constraints
 
 These encode how herdr itself behaves, and hold regardless of what a caller asks.
@@ -104,6 +147,8 @@ Not built. Recorded so the shape of the project stays legible.
   one blocking call per agent.
 - Reading structured turns from the session transcript, with the screen as fallback.
 - Worktree fan-out and fan-in, for running variants in parallel and comparing them.
+  Phase 1 added isolated worktrees (`herdr_worktree_*`) and the `mesh.queue` task
+  family; fan-out harvesting is still open.
 
 The first two want a persistent socket connection for `events.subscribe`, which
 the current CLI shell-out transport cannot provide. Design new code so the

@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  buildHcRunArgs,
+  mapAgentKind,
+  msToHcSeconds,
+  translateHerdrToHc,
+} from "../src/hc.js";
+import { HerdrError, detectRuntime, getRuntime, resetRuntimeCache } from "../src/runtime.js";
+import { extractPaneId } from "../src/tools/types.js";
+
+test("hc translation: agents map onto terminals", async (t) => {
+  await t.test("agent list -> hc ls --json", () => {
+    assert.deepEqual(translateHerdrToHc(["agent", "list"]), ["ls", "--json"]);
+  });
+
+  await t.test("agent get -> hc get --json", () => {
+    assert.deepEqual(translateHerdrToHc(["agent", "get", "reviewer"]), [
+      "get",
+      "reviewer",
+      "--json",
+    ]);
+  });
+
+  await t.test("agent read ignores --source/--format and maps --lines", () => {
+    assert.deepEqual(
+      translateHerdrToHc([
+        "agent",
+        "read",
+        "reviewer",
+        "--source",
+        "detection",
+        "--lines",
+        "20",
+        "--format",
+        "text",
+      ]),
+      ["read", "reviewer", "--lines", "20"],
+    );
+    assert.deepEqual(translateHerdrToHc(["agent", "read", "reviewer"]), [
+      "read",
+      "reviewer",
+      "--lines",
+      "200",
+    ]);
+  });
+
+  await t.test("agent send-keys -> hc keys", () => {
+    assert.deepEqual(
+      translateHerdrToHc(["agent", "send-keys", "reviewer", "ctrl+c", "enter"]),
+      ["keys", "reviewer", "ctrl+c", "enter", "--json"],
+    );
+  });
+
+  await t.test("agent prompt -> hc send, with --wait and seconds timeout", () => {
+    assert.deepEqual(
+      translateHerdrToHc(["agent", "prompt", "reviewer", "go"]),
+      ["send", "reviewer", "go", "--json"],
+    );
+    assert.deepEqual(
+      translateHerdrToHc([
+        "agent",
+        "prompt",
+        "reviewer",
+        "go",
+        "--wait",
+        "--until",
+        "idle",
+        "--until",
+        "done",
+        "--timeout",
+        "5000",
+      ]),
+      ["send", "reviewer", "go", "--wait", "--timeout", "5", "--json"],
+    );
+  });
+
+  await t.test("agent prompt never emits --force on hc (blocked stays blocked)", () => {
+    const argv = translateHerdrToHc([
+      "agent",
+      "prompt",
+      "reviewer",
+      "go",
+      "--wait",
+      "--until",
+      "blocked",
+      "--timeout",
+      "120000",
+    ]);
+    assert.ok(!argv.includes("--force"), `unexpected --force in ${argv.join(" ")}`);
+    assert.deepEqual(argv, [
+      "send",
+      "reviewer",
+      "go",
+      "--wait",
+      "--timeout",
+      "120",
+      "--json",
+    ]);
+  });
+
+  await t.test("agent wait --until maps to hc wait", () => {
+    assert.deepEqual(
+      translateHerdrToHc([
+        "agent",
+        "wait",
+        "reviewer",
+        "--until",
+        "idle",
+        "--until",
+        "done",
+        "--timeout",
+        "90000",
+      ]),
+      ["wait", "reviewer", "--timeout", "90", "--json"],
+    );
+    assert.deepEqual(translateHerdrToHc(["agent", "wait", "reviewer"]), [
+      "wait",
+      "reviewer",
+      "--json",
+    ]);
+  });
+
+  await t.test("agent start/rename/focus explain the gap", () => {
+    assert.throws(() => translateHerdrToHc(["agent", "start", "a", "--kind", "pi"]), HerdrError);
+    assert.throws(() => translateHerdrToHc(["agent", "rename", "a", "b"]), HerdrError);
+    assert.throws(() => translateHerdrToHc(["agent", "focus", "a"]), HerdrError);
+  });
+});
+
+test("hc translation: panes map onto terminals", async (t) => {
+  await t.test("pane list/get/read", () => {
+    assert.deepEqual(translateHerdrToHc(["pane", "list"]), ["ls", "--json"]);
+    assert.throws(() => translateHerdrToHc(["pane", "list", "--workspace", "w1"]), HerdrError);
+    assert.deepEqual(translateHerdrToHc(["pane", "get", "t7"]), ["get", "t7", "--json"]);
+    assert.deepEqual(
+      translateHerdrToHc(["pane", "read", "t7", "--source", "detection", "--lines", "10", "--format", "text"]),
+      ["read", "t7", "--lines", "10"],
+    );
+  });
+
+  await t.test("pane run -> hc send", () => {
+    assert.deepEqual(translateHerdrToHc(["pane", "run", "t7", "echo hi"]), [
+      "send",
+      "t7",
+      "echo hi",
+      "--json",
+    ]);
+  });
+
+  await t.test("pane wait-output -> hc wait --output with seconds timeout", () => {
+    assert.deepEqual(
+      translateHerdrToHc([
+        "pane",
+        "wait-output",
+        "t7",
+        "--match",
+        "BUILD SUCCESS",
+        "--source",
+        "recent",
+        "--lines",
+        "50",
+        "--timeout",
+        "15000",
+      ]),
+      ["wait", "t7", "--output", "BUILD SUCCESS", "--timeout", "15", "--json"],
+    );
+  });
+
+  await t.test("regex wait-output is refused on hc", () => {
+    assert.throws(
+      () =>
+        translateHerdrToHc([
+          "pane",
+          "wait-output",
+          "t7",
+          "--regex",
+          "READY\\s+\\d+",
+        ]),
+      /plain text only/,
+    );
+  });
+
+  await t.test("literal send-text and split are refused on hc", () => {
+    assert.throws(
+      () => translateHerdrToHc(["pane", "send-text", "t7", "draft"]),
+      /no text-without-Enter send/,
+    );
+    assert.throws(
+      () => translateHerdrToHc(["pane", "split", "t7", "--direction", "down"]),
+      /no pane split/,
+    );
+    assert.throws(
+      () => translateHerdrToHc(["pane", "rename", "t7", "build"]),
+      /pane rename/,
+    );
+  });
+
+  await t.test("pane send-keys/close map to keys/kill", () => {
+    assert.deepEqual(translateHerdrToHc(["pane", "send-keys", "t7", "ctrl+c"]), [
+      "keys",
+      "t7",
+      "ctrl+c",
+      "--json",
+    ]);
+    assert.deepEqual(translateHerdrToHc(["pane", "close", "t7"]), [
+      "kill",
+      "t7",
+      "--json",
+    ]);
+  });
+});
+
+test("hc translation: unsupported herdr concepts throw", () => {
+  for (const argv of [
+    ["tab", "list"],
+    ["tab", "create"],
+    ["workspace", "list"],
+    ["workspace", "create"],
+    ["session", "list", "--json"],
+    ["integration", "status"],
+    ["bogus", "command"],
+  ]) {
+    assert.throws(
+      () => translateHerdrToHc(argv),
+      HerdrError,
+      `expected ${argv.join(" ")} to be rejected`,
+    );
+  }
+});
+
+test("agent kind mapping and hc run argv", () => {
+  assert.equal(mapAgentKind("agy"), "antigravity");
+  assert.equal(mapAgentKind("pi"), "pi");
+  assert.equal(mapAgentKind("claude"), "claude");
+
+  assert.deepEqual(
+    buildHcRunArgs({
+      name: "reviewer",
+      kind: "agy",
+      cwd: "/tmp/tree",
+      labels: { worktree: "wt1", branch: "wt1" },
+      argv: ["--model", "x"],
+    }),
+    [
+      "run",
+      "--bg",
+      "--name",
+      "reviewer",
+      "--cwd",
+      "/tmp/tree",
+      "--label",
+      "worktree=wt1",
+      "--label",
+      "branch=wt1",
+      "--json",
+      "antigravity",
+      "--model",
+      "x",
+    ],
+  );
+
+  assert.deepEqual(
+    buildHcRunArgs({ name: "pi1", kind: "pi", bg: false, parent: "t1kn" }),
+    ["run", "--name", "pi1", "--parent", "t1kn", "--json", "pi"],
+  );
+});
+
+test("msToHcSeconds rounds up to at least one second", () => {
+  assert.equal(msToHcSeconds(1), "1");
+  assert.equal(msToHcSeconds(1000), "1");
+  assert.equal(msToHcSeconds(1001), "2");
+  assert.equal(msToHcSeconds(120000), "120");
+  assert.equal(msToHcSeconds(undefined), "1");
+  assert.equal(msToHcSeconds(0), "1");
+});
+
+test("runtime auto-detection", async (t) => {
+  const never = async () => {
+    throw new Error("probe should not be called");
+  };
+
+  await t.test("HERDR_MESH_RUNTIME forces the runtime without probing", async () => {
+    assert.equal(
+      await detectRuntime({
+        env: { HERDR_MESH_RUNTIME: "hc" },
+        hasHerdr: never,
+        hcStatusOk: never,
+      }),
+      "hc",
+    );
+    assert.equal(
+      await detectRuntime({
+        env: { HERDR_MESH_RUNTIME: "HERDR" },
+        hasHerdr: never,
+        hcStatusOk: never,
+      }),
+      "herdr",
+    );
+  });
+
+  await t.test("invalid HERDR_MESH_RUNTIME fails loudly", async () => {
+    await assert.rejects(
+      detectRuntime({ env: { HERDR_MESH_RUNTIME: "bogus" } }),
+      /unknown HERDR_MESH_RUNTIME/,
+    );
+  });
+
+  await t.test("prefers hc when herdr is absent and hc server status succeeds", async () => {
+    assert.equal(
+      await detectRuntime({
+        env: {},
+        hasHerdr: async () => false,
+        hcStatusOk: async () => true,
+      }),
+      "hc",
+    );
+  });
+
+  await t.test("keeps herdr when its binary exists, even if hc answers", async () => {
+    assert.equal(
+      await detectRuntime({
+        env: {},
+        hasHerdr: async () => true,
+        hcStatusOk: async () => true,
+      }),
+      "herdr",
+    );
+  });
+
+  await t.test("falls back to herdr when neither probe succeeds", async () => {
+    assert.equal(
+      await detectRuntime({
+        env: {},
+        hasHerdr: async () => false,
+        hcStatusOk: async () => false,
+      }),
+      "herdr",
+    );
+  });
+
+  await t.test("getRuntime caches and resetRuntimeCache re-probes", async () => {
+    const previous = process.env.HERDR_MESH_RUNTIME;
+    try {
+      process.env.HERDR_MESH_RUNTIME = "hc";
+      resetRuntimeCache();
+      assert.equal(await getRuntime(), "hc");
+      process.env.HERDR_MESH_RUNTIME = "herdr";
+      assert.equal(await getRuntime(), "hc", "cached value should stick");
+      resetRuntimeCache();
+      assert.equal(await getRuntime(), "herdr");
+    } finally {
+      if (previous === undefined) delete process.env.HERDR_MESH_RUNTIME;
+      else process.env.HERDR_MESH_RUNTIME = previous;
+      resetRuntimeCache();
+    }
+  });
+});
+
+test("extractPaneId also reads herdr-core terminal addresses", () => {
+  assert.equal(extractPaneId({ address: "t1kx", status: "working" }), "t1kx");
+  assert.equal(extractPaneId({ result: { address: "t7" } }), "t7");
+  assert.equal(extractPaneId({ result: { type: "ok" } }), undefined);
+  assert.equal(extractPaneId(undefined), undefined);
+});

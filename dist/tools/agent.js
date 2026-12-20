@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { runHerdr } from "../herdr.js";
 import { setTimeout as sleep } from "node:timers/promises";
+import { getRuntime, HerdrError } from "../runtime.js";
+import { buildHcRunArgs, runHcCli } from "../hc.js";
 import { targetSchema, statusEnum, readSourceSchema, flag, boolFlag, ok, formatResult, normalizeKey, extractPaneId, resolvePaneId, } from "./types.js";
 const AGENT_KINDS = [
     "pi",
@@ -90,6 +92,24 @@ async function startAgent(name, kind, paneId, extraArgs, timeoutMs, ctx) {
         }
     }
     return { ok: false, error: new Error("agent start failed") };
+}
+async function startAgentHc(a, ctx) {
+    for (const field of ["pane_id", "split_from", "split", "workspace"]) {
+        if (a[field] !== undefined) {
+            throw new HerdrError(`hc runtime: herdr_agent_start creates a new terminal with \`hc run\`; \`${field}\` is not supported (omit it).`);
+        }
+    }
+    const argv = buildHcRunArgs({
+        name: String(a.name),
+        kind: String(a.kind),
+        cwd: a.cwd ? String(a.cwd) : undefined,
+        argv: Array.isArray(a.args) ? a.args : undefined,
+    });
+    const result = await runHcCli(argv, { timeoutMs: ctx.timeoutMs });
+    const focusNote = a.focus === true
+        ? "\n\nfocus was ignored: herdr-core has no UI focus to move."
+        : "";
+    return ok(formatResult(result) + focusNote);
 }
 export const agentTools = [
     {
@@ -268,6 +288,9 @@ export const agentTools = [
         },
         timeoutMs: 120_000,
         run: async (a, ctx) => {
+            if ((await getRuntime()) === "hc") {
+                return startAgentHc(a, ctx);
+            }
             const name = String(a.name);
             const kind = String(a.kind);
             const extraArgs = Array.isArray(a.args) ? a.args : undefined;

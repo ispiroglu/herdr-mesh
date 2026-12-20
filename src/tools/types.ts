@@ -126,7 +126,10 @@ export function normalizeKey(key: string): string {
   return [...modifiers, match[2]].join("+");
 }
 
-/** Pull the pane id out of a herdr response using the documented shapes. */
+/**
+ * Pull the pane id (herdr) or terminal address (hc) out of a response using the
+ * documented shapes. herdr nests `pane_id`; herdr-core's Terminal has `address`.
+ */
 export function extractPaneId(json: unknown): string | undefined {
   const result =
     json && typeof json === "object"
@@ -137,10 +140,17 @@ export function extractPaneId(json: unknown): string | undefined {
     const id = (value as Record<string, unknown>).pane_id;
     return typeof id === "string" ? id : undefined;
   };
+  const addressOf = (value: unknown): string | undefined => {
+    if (!value || typeof value !== "object") return undefined;
+    const address = (value as Record<string, unknown>).address;
+    return typeof address === "string" ? address : undefined;
+  };
   return (
     paneIdOf(result?.agent) ??
     paneIdOf(result?.pane) ??
-    paneIdOf(result?.root_pane)
+    paneIdOf(result?.root_pane) ??
+    addressOf(json) ??
+    addressOf(result)
   );
 }
 

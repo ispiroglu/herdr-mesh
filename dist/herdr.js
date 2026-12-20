@@ -1,66 +1,26 @@
-import { execFile } from "node:child_process";
-const HERDR_BIN = process.env.HERDR_BIN ?? "herdr";
-const DEFAULT_TIMEOUT_MS = 30_000;
-// herdr read/wait commands can block; give them generous headroom over the CLI's own --timeout.
-const MAX_BUFFER = 8 * 1024 * 1024;
-export class HerdrError extends Error {
-    constructor(message) {
-        super(message);
-        this.name = "HerdrError";
-    }
-}
+import { execCli, getRuntime, herdrBin } from "./runtime.js";
+import { translateHerdrToHc, runHcCli } from "./hc.js";
+export { HerdrError } from "./runtime.js";
 /**
- * Run a herdr CLI command and return its output.
+ * Run a herdr-shaped command against the selected runtime adapter.
  *
- * herdr prints newline-delimited JSON for most socket-API commands
- * (e.g. `{"id":...,"result":{...},"type":...}`). We parse the last JSON line
- * when possible and also return the raw stdout for non-JSON commands.
+ * `HERDR_MESH_RUNTIME=hc` (or auto-detection when only herdr-core is installed)
+ * translates the herdr 0.9.5 argv into herdr-core's terminal vocabulary and
+ * runs `hc`; otherwise the original `herdr` CLI is invoked unchanged.
  */
 export async function runHerdr(args, opts = {}) {
-    const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    return new Promise((resolve, reject) => {
-        execFile(HERDR_BIN, args, { timeout, maxBuffer: MAX_BUFFER, encoding: "utf8" }, (error, stdout, stderr) => {
-            const out = stdout ?? "";
-            const err = stderr ?? "";
-            if (error) {
-                // Distinguish "herdr not installed" from a command-level failure.
-                const code = error.code;
-                if (code === "ENOENT") {
-                    reject(new HerdrError(`herdr CLI not found (tried "${HERDR_BIN}"). Install it from https://herdr.dev ` +
-                        `or set HERDR_BIN to its path.`));
-                    return;
-                }
-                if (error.killed) {
-                    reject(new HerdrError(`herdr command timed out after ${timeout}ms: herdr ${args.join(" ")}`));
-                    return;
-                }
-                // Non-zero exit: surface stderr/stdout so the agent sees the real reason
-                // (e.g. server not running, unknown target).
-                const detail = (err || out || error.message).trim();
-                reject(new HerdrError(`herdr ${args.join(" ")} failed: ${detail}`));
-                return;
-            }
-            resolve({ json: tryParseJson(out), stdout: out, stderr: err });
-        });
-    });
-}
-/** Parse the last non-empty line as JSON; herdr emits one JSON object per command. */
-function tryParseJson(stdout) {
-    const lines = stdout
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0);
-    for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i];
-        if (line.startsWith("{") || line.startsWith("[")) {
-            try {
-                return JSON.parse(line);
-            }
-            catch {
-                // not JSON after all; fall through
-            }
-        }
+    const runtime = await getRuntime();
+    if (runtime === "hc") {
+        return runHcCli(translateHerdrToHc(args), opts);
     }
-    return undefined;
+    return runHerdrCli(args, opts);
+}
+/** The original herdr 0.9.5 CLI transport. */
+export function runHerdrCli(args, opts = {}) {
+    return execCli({
+        bin: herdrBin(),
+        label: "herdr",
+        missingHint: "Install it from https://herdr.dev or set HERDR_BIN to its path.",
+    }, args, opts);
 }
 //# sourceMappingURL=herdr.js.map

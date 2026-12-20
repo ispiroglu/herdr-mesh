@@ -6,6 +6,8 @@ import { paneTools } from "./tools/pane.js";
 import { tabTools, workspaceTools } from "./tools/workspace.js";
 import { integrationTools } from "./tools/integration.js";
 import { compositeTools } from "./tools/composite.js";
+import { worktreeTools } from "./tools/worktree.js";
+import { queueTools } from "./tools/queue.js";
 
 const allTools: ToolDef[] = [
   ...compositeTools,
@@ -15,6 +17,8 @@ const allTools: ToolDef[] = [
   ...tabTools,
   ...workspaceTools,
   ...integrationTools,
+  ...worktreeTools,
+  ...queueTools,
 ];
 
 export function createServer(): McpServer {
