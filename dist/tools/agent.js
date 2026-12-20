@@ -99,9 +99,17 @@ async function startAgentHc(a, ctx) {
             throw new HerdrError(`hc runtime: herdr_agent_start creates a new terminal with \`hc run\`; \`${field}\` is not supported (omit it).`);
         }
     }
+    const template = typeof a.template === "string" && a.template.trim()
+        ? a.template.trim()
+        : undefined;
+    const kind = typeof a.kind === "string" && a.kind.trim() ? a.kind.trim() : undefined;
+    if (!template && !kind) {
+        throw new HerdrError("herdr_agent_start needs either `template` (hc runtime) or `kind`.");
+    }
     const argv = buildHcRunArgs({
         name: String(a.name),
-        kind: String(a.kind),
+        kind,
+        template,
         cwd: a.cwd ? String(a.cwd) : undefined,
         argv: Array.isArray(a.args) ? a.args : undefined,
     });
@@ -133,10 +141,10 @@ export const agentTools = [
             lines: z
                 .number()
                 .int()
-                .positive()
+                .min(0)
                 .max(2000)
                 .optional()
-                .describe("Number of trailing lines to read (default 200)."),
+                .describe("Number of trailing lines to read (default 200; 0 = visible screen only on hc)."),
         },
         buildArgs: (a) => {
             const argv = ["agent", "read", String(a.target)];
@@ -248,17 +256,26 @@ export const agentTools = [
     },
     {
         name: "herdr_agent_start",
-        description: "Start a supported agent in an existing pane. Creates a workspace, tab or pane first unless `pane_id` is given. The pane must be at an interactive shell prompt; startup retries briefly while the new shell initializes. Returns `agent_not_ready` as a normal result if the agent is blocked during startup — the name is still usable with herdr_agent_read and herdr_agent_send_keys.",
+        description: "Start a supported agent. On the hc runtime, runs `hc run --bg` with either `kind` (e.g. pi, agy, claude) or `template` (e.g. agy-helium, pi-deepseek; initial task goes in `args`). On herdr 0.9.5, starts in an existing pane, creating a workspace, tab or pane first unless `pane_id` is given. Returns `agent_not_ready` as a normal result if blocked during startup.",
         inputSchema: {
             name: z
                 .string()
                 .regex(/^[a-z][a-z0-9_-]{0,31}$/)
                 .describe("Live agent name (unique, [a-z][a-z0-9_-]{0,31})."),
-            kind: z.enum(AGENT_KINDS).describe("Supported agent kind."),
+            kind: z
+                .enum(AGENT_KINDS)
+                .optional()
+                .describe("Supported agent kind (required unless `template` is set on the hc runtime)."),
+            template: z
+                .string()
+                .min(1)
+                .max(64)
+                .optional()
+                .describe("hc runtime only: hc template name (e.g. agy-helium, pi-deepseek). Run `hc templates` to list available templates. Takes precedence over `kind`; pass initial task in `args`."),
             args: z
                 .array(z.string())
                 .optional()
-                .describe("Extra arguments passed to the agent command after '--'."),
+                .describe("Extra arguments passed to the agent command after '--' (or task string(s) when using `template` on hc)."),
             pane_id: z
                 .string()
                 .optional()
@@ -295,6 +312,12 @@ export const agentTools = [
         run: async (a, ctx) => {
             if ((await getRuntime()) === "hc") {
                 return startAgentHc(a, ctx);
+            }
+            if (a.template !== undefined) {
+                throw new HerdrError("`template` is only supported on the hc runtime (set HERDR_MESH_RUNTIME=hc).");
+            }
+            if (!a.kind) {
+                throw new HerdrError("herdr_agent_start needs `kind` (or `template` on the hc runtime).");
             }
             const name = String(a.name);
             const kind = String(a.kind);

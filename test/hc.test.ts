@@ -30,7 +30,7 @@ test("hc translation: agents map onto terminals", async (t) => {
     ]);
   });
 
-  await t.test("agent read ignores --source/--format and maps --lines", () => {
+  await t.test("agent read ignores --source/--format and maps --lines (default 0)", () => {
     assert.deepEqual(
       translateHerdrToHc([
         "agent",
@@ -49,7 +49,7 @@ test("hc translation: agents map onto terminals", async (t) => {
       "read",
       "reviewer",
       "--lines",
-      "200",
+      "0",
     ]);
   });
 
@@ -145,6 +145,12 @@ test("hc translation: panes map onto terminals", async (t) => {
       translateHerdrToHc(["pane", "read", "t7", "--source", "detection", "--lines", "10", "--format", "text"]),
       ["read", "t7", "--lines", "10"],
     );
+    assert.deepEqual(translateHerdrToHc(["pane", "read", "t7"]), [
+      "read",
+      "t7",
+      "--lines",
+      "0",
+    ]);
   });
 
   await t.test("pane run -> hc send", () => {
@@ -238,10 +244,12 @@ test("hc translation: unsupported herdr concepts throw", () => {
 });
 
 test("agent kind mapping and hc run argv", () => {
+  // hc ls/get reports antigravity; mapAgentKind keeps that mapping intact.
   assert.equal(mapAgentKind("agy"), "antigravity");
   assert.equal(mapAgentKind("pi"), "pi");
   assert.equal(mapAgentKind("claude"), "claude");
 
+  // hc run executes `agy` verbatim (NOT `antigravity`).
   assert.deepEqual(
     buildHcRunArgs({
       name: "reviewer",
@@ -262,16 +270,105 @@ test("agent kind mapping and hc run argv", () => {
       "--label",
       "branch=wt1",
       "--json",
-      "antigravity",
+      "agy",
       "--model",
       "x",
     ],
+  );
+
+  // Template launches pass the template name directly and take precedence over kind.
+  assert.deepEqual(
+    buildHcRunArgs({
+      name: "helium",
+      template: "agy-helium",
+      cwd: "/tmp/tree",
+      labels: { worktree: "wt2", branch: "wt2" },
+      argv: ["Review only src/hc.ts"],
+    }),
+    [
+      "run",
+      "--bg",
+      "--name",
+      "helium",
+      "--cwd",
+      "/tmp/tree",
+      "--label",
+      "worktree=wt2",
+      "--label",
+      "branch=wt2",
+      "--json",
+      "agy-helium",
+      "Review only src/hc.ts",
+    ],
+  );
+
+  assert.deepEqual(
+    buildHcRunArgs({
+      name: "ds",
+      kind: "pi",
+      template: "pi-deepseek",
+      argv: ["Fix tests"],
+    }),
+    ["run", "--bg", "--name", "ds", "--json", "pi-deepseek", "Fix tests"],
+  );
+
+  assert.throws(() => buildHcRunArgs({ name: "empty" }), /needs a `kind` or `template`/);
+  assert.throws(
+    () => buildHcRunArgs({ name: "blank", kind: "   ", template: "" }),
+    /needs a `kind` or `template`/,
   );
 
   assert.deepEqual(
     buildHcRunArgs({ name: "pi1", kind: "pi", bg: false, parent: "t1kn" }),
     ["run", "--name", "pi1", "--parent", "t1kn", "--json", "pi"],
   );
+});
+
+test("tools: herdr_agent_start supports template on hc and validates runtime/args", async () => {
+  const previousRuntime = process.env.HERDR_MESH_RUNTIME;
+  const previousHcBin = process.env.HC_BIN;
+  try {
+    const startTool = agentTools.find((tool) => tool.name === "herdr_agent_start");
+    assert.ok(startTool?.run, "herdr_agent_start needs a run handler");
+
+    // hc runtime: omitting both kind and template fails cleanly before spawning.
+    process.env.HERDR_MESH_RUNTIME = "hc";
+    process.env.HC_BIN = "/definitely/not/here/hc";
+    resetRuntimeCache();
+    resetBinCache();
+    await assert.rejects(
+      startTool.run({ name: "worker1" }, {}),
+      /needs either `template`.*or `kind`/,
+    );
+
+    // herdr runtime: template is explicitly rejected and kind is required.
+    process.env.HERDR_MESH_RUNTIME = "herdr";
+    resetRuntimeCache();
+    await assert.rejects(
+      startTool.run({ name: "worker1", template: "agy-helium" }, {}),
+      /only supported on the hc runtime/,
+    );
+    await assert.rejects(
+      startTool.run({ name: "worker1" }, {}),
+      /needs `kind`/,
+    );
+  } finally {
+    if (previousRuntime === undefined) delete process.env.HERDR_MESH_RUNTIME;
+    else process.env.HERDR_MESH_RUNTIME = previousRuntime;
+    if (previousHcBin === undefined) delete process.env.HC_BIN;
+    else process.env.HC_BIN = previousHcBin;
+    resetRuntimeCache();
+    resetBinCache();
+  }
+});
+
+test("tools: read schemas allow lines=0 for screen-only reads on hc", () => {
+  const agentRead = agentTools.find((tool) => tool.name === "herdr_agent_read");
+  const handoff = compositeTools.find((tool) => tool.name === "herdr_handoff");
+  assert.ok(agentRead?.inputSchema.lines);
+  assert.ok(handoff?.inputSchema.read_lines);
+  assert.equal((agentRead.inputSchema.lines as { safeParse: (v: unknown) => { success: boolean } }).safeParse(0).success, true);
+  assert.equal((handoff.inputSchema.read_lines as { safeParse: (v: unknown) => { success: boolean } }).safeParse(0).success, true);
 });
 
 test("msToHcSeconds rounds up to at least one second", () => {

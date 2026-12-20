@@ -34,7 +34,7 @@ export const paneTools: ToolDef[] = [
     inputSchema: {
       pane_id: z.string(),
       source: readSourceSchema,
-      lines: z.number().int().positive().max(2000).optional(),
+      lines: z.number().int().min(0).max(2000).optional(),
     },
     buildArgs: (a) => {
       const argv = ["pane", "read", String(a.pane_id)];

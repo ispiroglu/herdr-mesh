@@ -108,7 +108,9 @@ export function translateHerdrToHc(argv: string[]): string[] {
           new Set(["--source", "--lines", "--format"]),
         );
         // hc has no `--source`; its read is screen + N lines of history.
-        const lines = first(opts, "--lines") ?? "200";
+        // Default to 0 (screen-only, matching `hc read --help`) so omitted
+        // `--lines` does not scroll full-screen TUI apps.
+        const lines = first(opts, "--lines") ?? "0";
         return ["read", target, "--lines", lines];
       }
       case "send-keys": {
@@ -180,7 +182,7 @@ export function translateHerdrToHc(argv: string[]): string[] {
           rest.slice(1),
           new Set(["--source", "--lines", "--format"]),
         );
-        const lines = first(opts, "--lines") ?? "200";
+        const lines = first(opts, "--lines") ?? "0";
         return ["read", target, "--lines", lines];
       }
       case "wait-output": {
@@ -255,9 +257,18 @@ export function translateHerdrToHc(argv: string[]): string[] {
 export interface HcRunSpec {
   /** Terminal name (hc: 1-32 chars of a-z 0-9 - _ .). */
   name?: string;
-  /** Agent kind or program; mapped through mapAgentKind (agy -> antigravity). */
-  kind: string;
-  /** Extra arguments after the program name. */
+  /**
+   * Agent kind or executable to run on PATH (e.g. `pi`, `agy`, `claude`).
+   * Passed through verbatim — NOT `mapAgentKind`, because `antigravity` is
+   * only what `hc ls`/`hc get` reports as the detected kind.
+   */
+  kind?: string;
+  /**
+   * Optional hc template name (e.g. `agy-helium`, `pi-deepseek`).
+   * Takes precedence over `kind`; initial task goes in `argv`.
+   */
+  template?: string;
+  /** Extra arguments after the program name (or task string(s) for a template). */
   argv?: string[];
   cwd?: string;
   labels?: Record<string, string>;
@@ -266,8 +277,12 @@ export interface HcRunSpec {
   bg?: boolean;
 }
 
-/** Build `hc run` argv for starting an agent/terminal in the background. */
+/** Build `hc run` argv for starting an agent, program, or template in the background. */
 export function buildHcRunArgs(spec: HcRunSpec): string[] {
+  const target = spec.template?.trim() || spec.kind?.trim();
+  if (!target) {
+    throw new HerdrError("hc runtime adapter: `hc run` needs a `kind` or `template`");
+  }
   const args = ["run"];
   if (spec.bg !== false) args.push("--bg");
   if (spec.name) args.push("--name", spec.name);
@@ -276,7 +291,7 @@ export function buildHcRunArgs(spec: HcRunSpec): string[] {
     args.push("--label", `${key}=${value}`);
   }
   if (spec.parent) args.push("--parent", spec.parent);
-  args.push("--json", mapAgentKind(spec.kind), ...(spec.argv ?? []));
+  args.push("--json", target, ...(spec.argv ?? []));
   return args;
 }
 
@@ -407,12 +422,30 @@ function handleResponseLine(conn: HcConnection, rawLine: string): void {
 function handleStdoutChunk(conn: HcConnection, chunk: string): void {
   if (conn.closed) return;
   let start = 0;
-  for (let i = 0; i < chunk.length; i++) {
-    if (chunk.charCodeAt(i) !== 10) continue; // '\n'
-    const line = conn.tail + chunk.slice(start, i);
+  for (;;) {
+    const newline = chunk.indexOf("\n", start);
+    if (newline < 0) break;
+    const segment = chunk.slice(start, newline);
+    const segmentBytes =
+      segment.length > MAX_RPC_RESPONSE_BYTES / 4
+        ? Buffer.byteLength(segment, "utf8")
+        : segment.length * 3;
+    if (conn.tailBytes + segmentBytes > MAX_RPC_RESPONSE_BYTES) {
+      const actualBytes = conn.tailBytes + Buffer.byteLength(segment, "utf8");
+      if (actualBytes > MAX_RPC_RESPONSE_BYTES) {
+        teardownConnection(
+          conn,
+          new HerdrError(
+            `hc connect response exceeded ${MAX_RPC_RESPONSE_BYTES} bytes; connection closed`,
+          ),
+        );
+        return;
+      }
+    }
+    const line = conn.tail.length === 0 ? segment : conn.tail + segment;
     conn.tail = "";
     conn.tailBytes = 0;
-    start = i + 1;
+    start = newline + 1;
     handleResponseLine(conn, line);
     if (conn.closed) return;
   }

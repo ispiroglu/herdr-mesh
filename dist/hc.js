@@ -80,7 +80,9 @@ export function translateHerdrToHc(argv) {
                 const target = String(rest[0]);
                 const { opts } = parseFlags(rest.slice(1), new Set(["--source", "--lines", "--format"]));
                 // hc has no `--source`; its read is screen + N lines of history.
-                const lines = first(opts, "--lines") ?? "200";
+                // Default to 0 (screen-only, matching `hc read --help`) so omitted
+                // `--lines` does not scroll full-screen TUI apps.
+                const lines = first(opts, "--lines") ?? "0";
                 return ["read", target, "--lines", lines];
             }
             case "send-keys": {
@@ -136,7 +138,7 @@ export function translateHerdrToHc(argv) {
             case "read": {
                 const target = String(rest[0]);
                 const { opts } = parseFlags(rest.slice(1), new Set(["--source", "--lines", "--format"]));
-                const lines = first(opts, "--lines") ?? "200";
+                const lines = first(opts, "--lines") ?? "0";
                 return ["read", target, "--lines", lines];
             }
             case "wait-output": {
@@ -186,8 +188,12 @@ export function translateHerdrToHc(argv) {
     }
     throw new HerdrError(`hc runtime adapter: unsupported herdr command \`${argv.join(" ")}\``);
 }
-/** Build `hc run` argv for starting an agent/terminal in the background. */
+/** Build `hc run` argv for starting an agent, program, or template in the background. */
 export function buildHcRunArgs(spec) {
+    const target = spec.template?.trim() || spec.kind?.trim();
+    if (!target) {
+        throw new HerdrError("hc runtime adapter: `hc run` needs a `kind` or `template`");
+    }
     const args = ["run"];
     if (spec.bg !== false)
         args.push("--bg");
@@ -200,7 +206,7 @@ export function buildHcRunArgs(spec) {
     }
     if (spec.parent)
         args.push("--parent", spec.parent);
-    args.push("--json", mapAgentKind(spec.kind), ...(spec.argv ?? []));
+    args.push("--json", target, ...(spec.argv ?? []));
     return args;
 }
 export class HcRpcError extends HerdrError {
@@ -300,13 +306,25 @@ function handleStdoutChunk(conn, chunk) {
     if (conn.closed)
         return;
     let start = 0;
-    for (let i = 0; i < chunk.length; i++) {
-        if (chunk.charCodeAt(i) !== 10)
-            continue; // '\n'
-        const line = conn.tail + chunk.slice(start, i);
+    for (;;) {
+        const newline = chunk.indexOf("\n", start);
+        if (newline < 0)
+            break;
+        const segment = chunk.slice(start, newline);
+        const segmentBytes = segment.length > MAX_RPC_RESPONSE_BYTES / 4
+            ? Buffer.byteLength(segment, "utf8")
+            : segment.length * 3;
+        if (conn.tailBytes + segmentBytes > MAX_RPC_RESPONSE_BYTES) {
+            const actualBytes = conn.tailBytes + Buffer.byteLength(segment, "utf8");
+            if (actualBytes > MAX_RPC_RESPONSE_BYTES) {
+                teardownConnection(conn, new HerdrError(`hc connect response exceeded ${MAX_RPC_RESPONSE_BYTES} bytes; connection closed`));
+                return;
+            }
+        }
+        const line = conn.tail.length === 0 ? segment : conn.tail + segment;
         conn.tail = "";
         conn.tailBytes = 0;
-        start = i + 1;
+        start = newline + 1;
         handleResponseLine(conn, line);
         if (conn.closed)
             return;

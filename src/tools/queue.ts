@@ -216,25 +216,43 @@ function enforceDocBudget(doc: QueueDoc, protectId: string | undefined): QueueDo
   if (bytes <= MAX_DOC_BYTES) return doc;
 
   // 1. Drop the oldest finished tasks; they are the only ones safe to lose.
-  while (bytes > MAX_DOC_BYTES) {
+  //    Track estimated freed bytes instead of re-stringifying the entire ~1 MiB
+  //    document on every splice, then verify once the estimate hits the budget.
+  let estimated = bytes;
+  while (estimated > MAX_DOC_BYTES) {
     const index = doc.tasks.findIndex(
       (task) => task.id !== protectId && isFinished(task),
     );
     if (index < 0) break;
-    doc.tasks.splice(index, 1);
-    bytes = docBytes(doc);
+    const [removed] = doc.tasks.splice(index, 1);
+    estimated -= Buffer.byteLength(JSON.stringify(removed), "utf8") + 1;
+    if (estimated <= MAX_DOC_BYTES) {
+      bytes = docBytes(doc);
+      estimated = bytes;
+    }
   }
+  bytes = docBytes(doc);
   if (bytes <= MAX_DOC_BYTES) return doc;
 
   // 2. A finished task is done being read, so its prompt is dead weight.
+  estimated = bytes;
   for (const task of doc.tasks) {
     if (task.id === protectId || !isFinished(task) || task.prompt === undefined) {
       continue;
     }
+    const promptBytes =
+      Buffer.byteLength(JSON.stringify(task.prompt), "utf8") +
+      Buffer.byteLength('"prompt":,', "utf8");
     delete task.prompt;
-    bytes = docBytes(doc);
-    if (bytes <= MAX_DOC_BYTES) return doc;
+    estimated -= promptBytes;
+    if (estimated <= MAX_DOC_BYTES) {
+      bytes = docBytes(doc);
+      if (bytes <= MAX_DOC_BYTES) return doc;
+      estimated = bytes;
+    }
   }
+  bytes = docBytes(doc);
+  if (bytes <= MAX_DOC_BYTES) return doc;
 
   // 3. Active tasks alone fill the budget. Fit this write's payload into the
   //    space that is left, or refuse cleanly - never hit the 1 MiB ceiling.
@@ -333,7 +351,11 @@ async function updateDoc<T>(
 
 function truncate(value: string, max: number): { text: string; truncated: boolean } {
   if (value.length <= max) return { text: value, truncated: false };
-  return { text: value.slice(0, max), truncated: true };
+  let cut = value.slice(0, max);
+  const code = cut.charCodeAt(cut.length - 1);
+  // Never leave half of a UTF-16 surrogate pair at the cut.
+  if (code >= 0xd800 && code <= 0xdbff) cut = cut.slice(0, -1);
+  return { text: cut, truncated: true };
 }
 
 function newQueueTask(
@@ -341,10 +363,12 @@ function newQueueTask(
   input: EnqueueInput,
   timestamp: string,
 ): QueueTask {
+  const prompt = input.prompt ? truncate(input.prompt, MAX_TEXT) : undefined;
   return {
     id,
     title: truncate(input.title, MAX_TITLE).text,
-    prompt: input.prompt ? truncate(input.prompt, MAX_TEXT).text : undefined,
+    prompt: prompt?.text,
+    ...(prompt?.truncated ? { prompt_truncated: true } : {}),
     status: "queued",
     idempotency_key: input.idempotency_key
       ? truncate(input.idempotency_key, MAX_KEY).text

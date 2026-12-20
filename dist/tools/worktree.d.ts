@@ -27,6 +27,7 @@ export interface CreateWorktreeArgs {
     base?: string;
     path?: string;
     spawn_kind?: string;
+    spawn_template?: string;
     spawn_name?: string;
     spawn_args?: string[];
 }

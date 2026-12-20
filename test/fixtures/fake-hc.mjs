@@ -65,6 +65,14 @@ rl.on("line", (line) => {
     process.stdout.write('"}}\n');
     return;
   }
+  if (method === "huge-cross-newline") {
+    const prefix = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"blob":"`;
+    process.stdout.write(prefix + "x".repeat(8 * 1024 * 1024 - prefix.length - 10));
+    setTimeout(() => {
+      process.stdout.write("y".repeat(200) + '"}}\n');
+    }, 10);
+    return;
+  }
   if (method === "die-now") {
     process.exit(1);
   }

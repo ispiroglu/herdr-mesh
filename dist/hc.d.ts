@@ -21,9 +21,18 @@ export declare function translateHerdrToHc(argv: string[]): string[];
 export interface HcRunSpec {
     /** Terminal name (hc: 1-32 chars of a-z 0-9 - _ .). */
     name?: string;
-    /** Agent kind or program; mapped through mapAgentKind (agy -> antigravity). */
-    kind: string;
-    /** Extra arguments after the program name. */
+    /**
+     * Agent kind or executable to run on PATH (e.g. `pi`, `agy`, `claude`).
+     * Passed through verbatim — NOT `mapAgentKind`, because `antigravity` is
+     * only what `hc ls`/`hc get` reports as the detected kind.
+     */
+    kind?: string;
+    /**
+     * Optional hc template name (e.g. `agy-helium`, `pi-deepseek`).
+     * Takes precedence over `kind`; initial task goes in `argv`.
+     */
+    template?: string;
+    /** Extra arguments after the program name (or task string(s) for a template). */
     argv?: string[];
     cwd?: string;
     labels?: Record<string, string>;
@@ -31,7 +40,7 @@ export interface HcRunSpec {
     /** Default true: start and return at once (hc run --bg). */
     bg?: boolean;
 }
-/** Build `hc run` argv for starting an agent/terminal in the background. */
+/** Build `hc run` argv for starting an agent, program, or template in the background. */
 export declare function buildHcRunArgs(spec: HcRunSpec): string[];
 export declare class HcRpcError extends HerdrError {
     readonly kind?: string | undefined;

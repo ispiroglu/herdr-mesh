@@ -79,10 +79,10 @@ export const compositeTools: ToolDef[] = [
       read_lines: z
         .number()
         .int()
-        .positive()
+        .min(0)
         .max(2000)
         .optional()
-        .describe("Lines of output to read back (default 200)."),
+        .describe("Lines of output to read back (default 200; 0 = visible screen only on hc)."),
     },
     timeoutMs: 180_000,
     run: async (a, ctx): Promise<ToolResult> => {

@@ -157,6 +157,7 @@ export interface CreateWorktreeArgs {
   base?: string;
   path?: string;
   spawn_kind?: string;
+  spawn_template?: string;
   spawn_name?: string;
   spawn_args?: string[];
 }
@@ -172,15 +173,19 @@ export async function createWorktree(args: CreateWorktreeArgs): Promise<Record<s
     throw new HerdrError("worktree path must differ from the repository root");
   }
 
-  const spawn = args.spawn_kind
-    ? {
-        kind: String(args.spawn_kind),
-        name: String(args.spawn_name ?? name),
-        argv: Array.isArray(args.spawn_args)
-          ? args.spawn_args.map(String)
-          : undefined,
-      }
-    : undefined;
+  const spawnKind = args.spawn_kind?.trim() || undefined;
+  const spawnTemplate = args.spawn_template?.trim() || undefined;
+  const spawn =
+    spawnTemplate || spawnKind
+      ? {
+          kind: spawnKind,
+          template: spawnTemplate,
+          name: String(args.spawn_name ?? name),
+          argv: Array.isArray(args.spawn_args)
+            ? args.spawn_args.map(String)
+            : undefined,
+        }
+      : undefined;
 
   // Validate spawn prerequisites before touching git so a bad request has no side effects.
   if (spawn) {
@@ -246,6 +251,7 @@ export async function createWorktree(args: CreateWorktreeArgs): Promise<Record<s
       const hcArgs = buildHcRunArgs({
         name: spawn.name,
         kind: spawn.kind,
+        template: spawn.template,
         cwd: treePath,
         argv: spawn.argv,
         labels: { worktree: name, branch },
@@ -256,7 +262,8 @@ export async function createWorktree(args: CreateWorktreeArgs): Promise<Record<s
         | undefined;
       result.spawned = {
         name: spawn.name,
-        kind: spawn.kind,
+        ...(spawn.template ? { template: spawn.template } : {}),
+        ...(spawn.kind ? { kind: spawn.kind } : {}),
         address: info?.address,
         state: info?.state,
         labels: { worktree: name, branch },
@@ -405,6 +412,12 @@ export const worktreeTools: ToolDef[] = [
         .string()
         .optional()
         .describe("hc runtime only: agent kind to start in the worktree (e.g. pi, agy, claude)."),
+      spawn_template: z
+        .string()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe("hc runtime only: hc template name to start in the worktree (e.g. agy-helium, pi-deepseek). Takes precedence over `spawn_kind`; pass initial task in `spawn_args`."),
       spawn_name: z
         .string()
         .optional()
@@ -412,7 +425,7 @@ export const worktreeTools: ToolDef[] = [
       spawn_args: z
         .array(z.string())
         .optional()
-        .describe("Extra arguments passed to the spawned agent program."),
+        .describe("Extra arguments passed to the spawned agent program (or task string(s) for `spawn_template`)."),
     },
     timeoutMs: 120_000,
     run: async (a): Promise<ToolResult> => {
@@ -423,6 +436,7 @@ export const worktreeTools: ToolDef[] = [
         base: a.base as string | undefined,
         path: a.path as string | undefined,
         spawn_kind: a.spawn_kind as string | undefined,
+        spawn_template: a.spawn_template as string | undefined,
         spawn_name: a.spawn_name as string | undefined,
         spawn_args: a.spawn_args as string[] | undefined,
       });

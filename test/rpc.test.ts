@@ -141,6 +141,15 @@ test("rpc: caps a single response line and tears the connection down", async () 
   assert.ok(after.pid > 0);
 });
 
+test("rpc: caps a line whose final newline chunk pushes it over the byte limit", async () => {
+  await assert.rejects(
+    rpcHc("huge-cross-newline"),
+    new RegExp(`hc connect response exceeded ${MAX_RPC_RESPONSE_BYTES} bytes`),
+  );
+  const after = await echo();
+  assert.ok(after.pid > 0);
+});
+
 test("rpc: a timed-out request does not wedge the shared connection", async () => {
   const before = await echo();
   await assert.rejects(

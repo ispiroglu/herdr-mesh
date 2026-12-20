@@ -446,6 +446,19 @@ test("queue: CAS conflicts retry past the old five-attempt cap with backoff", as
   assert.ok(elapsed >= 500, `retries must back off, took ${elapsed}ms`);
 });
 
+test("queue: truncate preserves surrogate pairs and flags prompt_truncated", async () => {
+  const store = new MemoryStore();
+  // Put an emoji right across the 20,000 UTF-16 code unit boundary.
+  const prompt = "a".repeat(19_999) + "😀tail";
+  const enqueued = await enqueueTask(store, { title: "emoji prompt", prompt });
+  assert.equal(enqueued.task.prompt_truncated, true);
+  assert.equal(enqueued.task.prompt?.length, 19_999);
+  assert.equal(
+    Buffer.from(enqueued.task.prompt!, "utf8").toString("utf8"),
+    enqueued.task.prompt,
+  );
+});
+
 test("queue: tool surface exposes the four task tools", () => {
   const names = queueTools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [

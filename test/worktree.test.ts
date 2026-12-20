@@ -12,7 +12,7 @@ import {
   removeWorktree,
   worktreeTools,
 } from "../src/tools/worktree.js";
-import { resetRuntimeCache } from "../src/runtime.js";
+import { resetBinCache, resetRuntimeCache } from "../src/runtime.js";
 
 const exec = promisify(execFile);
 
@@ -228,11 +228,100 @@ test("worktree: spawn prereqs are checked before git side effects", async () => 
       /terminal name "BadName" is invalid/,
     );
     assert.equal(await exists(path.join(repo, ".worktrees", "spawn-wt")), false);
+
+    // spawn_template alone triggers the same pre-git validation.
+    process.env.HERDR_MESH_RUNTIME = "herdr";
+    resetRuntimeCache();
+    await assert.rejects(
+      createWorktree({ repo, name: "tpl-wt", spawn_template: "agy-helium" }),
+      /requires the hc runtime/,
+    );
+    assert.equal(await exists(path.join(repo, ".worktrees", "tpl-wt")), false);
+
+    process.env.HERDR_MESH_RUNTIME = "hc";
+    resetRuntimeCache();
+    await assert.rejects(
+      createWorktree({
+        repo,
+        name: "tpl-wt",
+        spawn_template: "agy-helium",
+        spawn_name: "BadName",
+      }),
+      /terminal name "BadName" is invalid/,
+    );
+    assert.equal(await exists(path.join(repo, ".worktrees", "tpl-wt")), false);
   } finally {
     if (previous === undefined) delete process.env.HERDR_MESH_RUNTIME;
     else process.env.HERDR_MESH_RUNTIME = previous;
     resetRuntimeCache();
     await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("worktree: spawn_template invokes hc run with template name and task args", async () => {
+  const repo = await makeRepo();
+  const binDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "mesh-wt-hc-")));
+  const argvLog = path.join(binDir, "argv.json");
+  const fakeHc = path.join(binDir, "hc");
+  await writeFile(
+    fakeHc,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));
+process.stdout.write(JSON.stringify({ address: "t9zz", name: "tpl-worker", state: "live" }) + "\\n");
+`,
+  );
+  await exec("chmod", ["755", fakeHc]);
+
+  const previousRuntime = process.env.HERDR_MESH_RUNTIME;
+  const previousHcBin = process.env.HC_BIN;
+  try {
+    process.env.HERDR_MESH_RUNTIME = "hc";
+    process.env.HC_BIN = fakeHc;
+    resetRuntimeCache();
+    resetBinCache();
+
+    const created = await createWorktree({
+      repo,
+      name: "tpl-wt",
+      spawn_template: "agy-helium",
+      spawn_name: "tpl-worker",
+      spawn_args: ["Inspect src/hc.ts"],
+    });
+    const tree = String(created.worktree);
+    assert.deepEqual(created.spawned, {
+      name: "tpl-worker",
+      template: "agy-helium",
+      address: "t9zz",
+      state: "live",
+      labels: { worktree: "tpl-wt", branch: "tpl-wt" },
+    });
+
+    const recorded = JSON.parse(await (await import("node:fs/promises")).readFile(argvLog, "utf8")) as string[];
+    assert.deepEqual(recorded, [
+      "run",
+      "--bg",
+      "--name",
+      "tpl-worker",
+      "--cwd",
+      tree,
+      "--label",
+      "worktree=tpl-wt",
+      "--label",
+      "branch=tpl-wt",
+      "--json",
+      "agy-helium",
+      "Inspect src/hc.ts",
+    ]);
+  } finally {
+    if (previousRuntime === undefined) delete process.env.HERDR_MESH_RUNTIME;
+    else process.env.HERDR_MESH_RUNTIME = previousRuntime;
+    if (previousHcBin === undefined) delete process.env.HC_BIN;
+    else process.env.HC_BIN = previousHcBin;
+    resetRuntimeCache();
+    resetBinCache();
+    await rm(repo, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
   }
 });
 
