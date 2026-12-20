@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 // herdr read/wait commands can block; give them generous headroom over the CLI's own --timeout.
 export const MAX_BUFFER = 8 * 1024 * 1024;
@@ -8,11 +10,56 @@ export class HerdrError extends Error {
         this.name = "HerdrError";
     }
 }
+/**
+ * Resolve a binary name to an absolute path once and cache it.
+ *
+ * Node's execFile/spawn run an execvp-style PATH search on every call, and on
+ * macOS each skipped PATH entry costs ~5 ms (with a dead $HOME entry early in
+ * PATH every `hc` spawn took ~40 ms instead of ~6 ms). Resolving once turns
+ * that into a single probe per process.
+ */
+const binCache = new Map();
+export function resolveBin(name) {
+    const hit = binCache.get(name);
+    if (hit)
+        return hit;
+    let resolved = name;
+    if (isAbsolute(name)) {
+        resolved = name;
+    }
+    else if (name.includes("/") || name.includes("\\")) {
+        resolved = resolve(name);
+    }
+    else {
+        for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+            if (!dir)
+                continue;
+            const candidate = join(dir, name);
+            try {
+                accessSync(candidate, constants.X_OK);
+                resolved = candidate;
+                break;
+            }
+            catch {
+                /* keep scanning PATH */
+            }
+        }
+    }
+    // Cache only real answers: an unresolved bare name keeps its native PATH
+    // search so a binary installed later in the session is still found.
+    if (resolved !== name)
+        binCache.set(name, resolved);
+    return resolved;
+}
+/** Test hook: forget cached binary resolutions (e.g. after changing PATH/HC_BIN). */
+export function resetBinCache() {
+    binCache.clear();
+}
 export function herdrBin() {
-    return process.env.HERDR_BIN ?? "herdr";
+    return resolveBin(process.env.HERDR_BIN ?? "herdr");
 }
 export function hcBin() {
-    return process.env.HC_BIN ?? "hc";
+    return resolveBin(process.env.HC_BIN ?? "hc");
 }
 /**
  * Run a CLI binary and parse the trailing JSON line.
@@ -31,6 +78,10 @@ export function execCli(spec, args, opts = {}) {
                 const code = error.code;
                 if (code === "ENOENT") {
                     reject(new HerdrError(`${spec.label} CLI not found (tried "${spec.bin}"). ${spec.missingHint}`));
+                    return;
+                }
+                if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+                    reject(new HerdrError(`${spec.label} ${args.join(" ")} produced more than ${MAX_BUFFER} bytes of output (maxBuffer); request fewer lines or a narrower range`));
                     return;
                 }
                 if (error.killed) {

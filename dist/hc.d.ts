@@ -1,4 +1,9 @@
 import { MAX_BUFFER, HerdrError, tryParseJson, type HerdrResult } from "./runtime.js";
+/**
+ * herdr-core has no literal-text-without-Enter send: `hc send` always pastes
+ * and submits. Shared so tools can refuse up front, before resolving a pane.
+ */
+export declare const HC_SEND_TEXT_UNSUPPORTED = "hc runtime adapter: herdr-core has no text-without-Enter send (`hc send` always pastes and submits); use herdr_relay or herdr_handoff";
 export declare function mapAgentKind(kind: string): string;
 export declare function runHcCli(args: string[], opts?: {
     timeoutMs?: number;
@@ -34,10 +39,31 @@ export declare class HcRpcError extends HerdrError {
     constructor(message: string, kind?: string | undefined, code?: number | undefined);
 }
 /**
- * Call one herdr-core JSON-RPC method over `hc connect`.
+ * Cap on a single JSON-RPC response line from `hc connect`.
+ *
+ * spawn has no `maxBuffer` like execFile, and one shared connection carries
+ * every response: without a cap a wedged/hostile child could grow this process
+ * until the OS kills it and takes every mesh tool in the session with it.
+ * herdr-core itself caps documents at 1 MiB, so real responses are far below.
+ */
+export declare const MAX_RPC_RESPONSE_BYTES: number;
+/** Close the shared `hc connect` child, e.g. when the MCP transport closes. */
+export declare function disposeRpcConnection(): void;
+/** Test hook: drop the shared connection (same as dispose, rejects in-flight). */
+export declare function resetRpcConnection(): void;
+/**
+ * Call one herdr-core JSON-RPC method over the shared `hc connect --json` child.
  *
  * The hc CLI exposes no `doc` subcommand; doc.get/doc.set (and anything else
- * without a CLI wrapper) go through `hc connect --json`, one request per child.
+ * without a CLI wrapper) go through `hc connect --json`. That channel is a full
+ * pipelined JSON-RPC stream, so one child per process serves every request:
+ * a persistent call costs ~0.1 ms instead of ~50 ms for a fresh spawn (plus
+ * the get->set window that used to make concurrent queue writers collide is
+ * milliseconds wide instead of ~50 ms).
+ *
+ * The child is respawned lazily after a crash/EOF, every request carries its
+ * own timeout so one stuck call cannot wedge the others, and the connection is
+ * torn down on process exit.
  */
 export declare function rpcHc(method: string, params?: Record<string, unknown>, opts?: {
     timeoutMs?: number;

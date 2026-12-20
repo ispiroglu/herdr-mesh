@@ -12,6 +12,9 @@ export interface HerdrResult {
 export declare class HerdrError extends Error {
     constructor(message: string);
 }
+export declare function resolveBin(name: string): string;
+/** Test hook: forget cached binary resolutions (e.g. after changing PATH/HC_BIN). */
+export declare function resetBinCache(): void;
 export declare function herdrBin(): string;
 export declare function hcBin(): string;
 /**

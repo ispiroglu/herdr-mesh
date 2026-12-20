@@ -7,13 +7,21 @@ import { type ToolDef } from "./types.js";
  * the version, which gives us optimistic concurrency; mutations retry on
  * `conflict`. Idempotency keys make enqueue safe to retry after a stalled wait,
  * because a timeout never proves the previous call did not land.
+ *
+ * herdr-core rejects any doc above 1 MiB of serialized JSON with
+ * `invalid_params` (not a conflict, so nothing retries it) - which would brick
+ * every later enqueue/claim/complete. Every write therefore prunes to
+ * MAX_DOC_BYTES first: oldest finished tasks go first, and a payload that still
+ * doesn't fit is capped or refused before doc.set is attempted.
  */
 export declare const QUEUE_DOC = "mesh.queue";
+export declare const MAX_DOC_BYTES: number;
 export type TaskStatus = "queued" | "claimed" | "done" | "failed";
 export interface QueueTask {
     id: string;
     title: string;
     prompt?: string;
+    prompt_truncated?: boolean;
     status: TaskStatus;
     idempotency_key?: string;
     labels?: Record<string, string>;
@@ -37,6 +45,13 @@ export interface QueueStore {
 declare function isConflict(err: unknown): boolean;
 export { isConflict as isQueueConflict };
 export declare const hcDocStore: QueueStore;
+/**
+ * Jittered exponential backoff between CAS retries. Concurrent claimers that
+ * collide must spread out instead of retrying in the same 50 ms window - a
+ * tight retry loop is what made 8 concurrent claims livelock (3/8 failing after
+ * 5 attempts on the old one-shot transport).
+ */
+export declare function queueBackoffMs(attempt: number, random?: () => number): number;
 export interface EnqueueInput {
     title: string;
     prompt?: string;
@@ -80,6 +95,9 @@ export interface ListResult {
     total: number;
     returned: number;
     truncated: boolean;
+    /** Serialized size of the stored queue doc, against doc_budget_bytes. */
+    doc_bytes: number;
+    doc_budget_bytes: number;
     tasks: Array<Record<string, unknown>>;
 }
 export declare function listTasks(store: QueueStore, input?: ListInput): Promise<ListResult>;

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { HerdrError, getRuntime } from "../runtime.js";
+import { HerdrError, getRuntime, resolveBin } from "../runtime.js";
 import { buildHcRunArgs, runHcCli } from "../hc.js";
 import { ok } from "./types.js";
 // Every git call is argv-only (no shell) and bounded; nothing here deletes
@@ -11,7 +11,8 @@ const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 export function runGit(args, opts = {}) {
     return new Promise((resolve, reject) => {
-        execFile("git", args, {
+        const bin = resolveBin("git");
+        execFile(bin, args, {
             cwd: opts.cwd,
             timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
             maxBuffer: GIT_MAX_BUFFER,
@@ -20,7 +21,7 @@ export function runGit(args, opts = {}) {
             if (error) {
                 const code = error.code;
                 if (code === "ENOENT") {
-                    reject(new HerdrError("git CLI not found on PATH"));
+                    reject(new HerdrError(`git CLI not found (tried "${bin}")`));
                     return;
                 }
                 if (error.killed) {

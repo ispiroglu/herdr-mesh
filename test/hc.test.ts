@@ -6,8 +6,16 @@ import {
   msToHcSeconds,
   translateHerdrToHc,
 } from "../src/hc.js";
-import { HerdrError, detectRuntime, getRuntime, resetRuntimeCache } from "../src/runtime.js";
+import {
+  HerdrError,
+  detectRuntime,
+  getRuntime,
+  resetBinCache,
+  resetRuntimeCache,
+} from "../src/runtime.js";
 import { extractPaneId } from "../src/tools/types.js";
+import { agentTools } from "../src/tools/agent.js";
+import { compositeTools } from "../src/tools/composite.js";
 
 test("hc translation: agents map onto terminals", async (t) => {
   await t.test("agent list -> hc ls --json", () => {
@@ -355,6 +363,50 @@ test("runtime auto-detection", async (t) => {
       resetRuntimeCache();
     }
   });
+});
+
+test("tools: literal send-text fails up front on hc without spawning", async () => {
+  const previousRuntime = process.env.HERDR_MESH_RUNTIME;
+  const previousHcBin = process.env.HC_BIN;
+  try {
+    process.env.HERDR_MESH_RUNTIME = "hc";
+    // A missing binary would surface as a spawn error if the tool tried to
+    // resolve a pane first; the adapter refusal must win.
+    process.env.HC_BIN = "/definitely/not/here/hc";
+    resetRuntimeCache();
+    resetBinCache();
+
+    const agentSend = agentTools.find((tool) => tool.name === "herdr_agent_send");
+    const relay = compositeTools.find((tool) => tool.name === "herdr_relay");
+    assert.ok(agentSend?.run, "herdr_agent_send needs a run handler");
+    assert.ok(relay?.run, "herdr_relay needs a run handler");
+
+    await assert.rejects(
+      agentSend.run({ target: "reviewer", text: "draft" }, {}),
+      (err: unknown) => {
+        assert.ok(err instanceof HerdrError);
+        assert.match((err as Error).message, /no text-without-Enter send/);
+        assert.doesNotMatch((err as Error).message, /not found/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      relay.run({ target: "reviewer", text: "draft", submit: false }, {}),
+      (err: unknown) => {
+        assert.ok(err instanceof HerdrError);
+        assert.match((err as Error).message, /no text-without-Enter send/);
+        assert.doesNotMatch((err as Error).message, /not found/);
+        return true;
+      },
+    );
+  } finally {
+    if (previousRuntime === undefined) delete process.env.HERDR_MESH_RUNTIME;
+    else process.env.HERDR_MESH_RUNTIME = previousRuntime;
+    if (previousHcBin === undefined) delete process.env.HC_BIN;
+    else process.env.HC_BIN = previousHcBin;
+    resetRuntimeCache();
+    resetBinCache();
+  }
 });
 
 test("extractPaneId also reads herdr-core terminal addresses", () => {

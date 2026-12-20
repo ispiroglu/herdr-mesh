@@ -2,10 +2,17 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createServer } from "./server.js";
 import { runInstall } from "./install.js";
+import { disposeRpcConnection } from "./hc.js";
+import { getRuntime } from "./runtime.js";
 
 async function serve(): Promise<void> {
+  // Warm the runtime probe while the MCP handshake is in flight so the first
+  // tool call doesn't pay for it (success is cached; failures are retried).
+  void getRuntime().catch(() => {});
   const server = createServer();
   const transport = new StdioServerTransport();
+  // Tear down the shared `hc connect` child with the session, never earlier.
+  server.server.onclose = () => disposeRpcConnection();
   await server.connect(transport);
   // Log to stderr only — stdout is reserved for the MCP protocol.
   console.error("herdr-mesh MCP server running on stdio");

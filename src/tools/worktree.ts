@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { HerdrError, getRuntime } from "../runtime.js";
+import { HerdrError, getRuntime, resolveBin } from "../runtime.js";
 import { buildHcRunArgs, runHcCli } from "../hc.js";
 import { type ToolDef, type ToolResult, ok } from "./types.js";
 
@@ -22,8 +22,9 @@ export function runGit(
   opts: { cwd?: string; timeoutMs?: number } = {},
 ): Promise<GitRun> {
   return new Promise<GitRun>((resolve, reject) => {
+    const bin = resolveBin("git");
     execFile(
-      "git",
+      bin,
       args,
       {
         cwd: opts.cwd,
@@ -35,7 +36,7 @@ export function runGit(
         if (error) {
           const code = (error as NodeJS.ErrnoException).code;
           if (code === "ENOENT") {
-            reject(new HerdrError("git CLI not found on PATH"));
+            reject(new HerdrError(`git CLI not found (tried "${bin}")`));
             return;
           }
           if ((error as { killed?: boolean }).killed) {

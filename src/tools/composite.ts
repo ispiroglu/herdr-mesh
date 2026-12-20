@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { runHerdr } from "../herdr.js";
+import { HC_SEND_TEXT_UNSUPPORTED } from "../hc.js";
+import { HerdrError, getRuntime } from "../runtime.js";
 import {
   type ToolDef,
   type ToolResult,
@@ -41,6 +43,11 @@ export const compositeTools: ToolDef[] = [
           timeoutMs: ctx.timeoutMs,
         });
         return ok(`Delivered to "${target}" and submitted (Enter).`);
+      }
+      // On the hc runtime `pane send-text` is always refused; fail before
+      // spending a spawn (or two) resolving the target's pane.
+      if ((await getRuntime()) === "hc") {
+        throw new HerdrError(HC_SEND_TEXT_UNSUPPORTED);
       }
       // Resolve pane first so a bad target fails before we type anything.
       const paneId = await resolvePaneId(target);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { runHerdr } from "../herdr.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getRuntime, HerdrError } from "../runtime.js";
-import { buildHcRunArgs, runHcCli } from "../hc.js";
+import { HC_SEND_TEXT_UNSUPPORTED, buildHcRunArgs, runHcCli } from "../hc.js";
 import { targetSchema, statusEnum, readSourceSchema, flag, boolFlag, ok, formatResult, normalizeKey, extractPaneId, resolvePaneId, } from "./types.js";
 const AGENT_KINDS = [
     "pi",
@@ -154,6 +154,11 @@ export const agentTools = [
             text: z.string().describe("Literal text to deliver to the agent."),
         },
         run: async (a) => {
+            // herdr-core has no literal-text-without-Enter send; fail immediately
+            // instead of burning resolvePaneId spawns before the same refusal.
+            if ((await getRuntime()) === "hc") {
+                throw new HerdrError(HC_SEND_TEXT_UNSUPPORTED);
+            }
             const target = String(a.target);
             const paneId = await resolvePaneId(target);
             await runHerdr(["pane", "send-text", paneId, String(a.text)]);
